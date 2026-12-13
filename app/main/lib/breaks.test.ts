@@ -29,7 +29,10 @@ vi.mock("./store", () => ({
     harness.sessionState = state;
   },
 }));
-vi.mock("./tray", () => ({ buildTray: harness.buildTray }));
+vi.mock("./tray", () => ({
+  buildTray: harness.buildTray,
+  updateTrayTitleEverySecond: vi.fn(),
+}));
 vi.mock("./windows", () => ({
   createBreakWindows: harness.createBreakWindows,
 }));

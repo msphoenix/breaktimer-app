@@ -32,6 +32,7 @@ export interface Settings {
   breaksEnabled: boolean;
   trayTextEnabled: boolean;
   trayTextMode: TrayTextMode;
+  trayTextShowSeconds: boolean;
   notificationType: NotificationType;
   breakFrequencySeconds: number;
   breakLengthSeconds: number;
@@ -76,6 +77,7 @@ export const defaultSettings: Settings = {
   breaksEnabled: true,
   trayTextEnabled: true,
   trayTextMode: TrayTextMode.TimeToNextBreak,
+  trayTextShowSeconds: false,
   notificationType: NotificationType.Popup,
   breakFrequencySeconds: 28 * 60,
   breakLengthSeconds: 2 * 60,
