@@ -35,6 +35,17 @@ export default function AdvancedCard({
           />
           <Label>Allow ending break early</Label>
         </div>
+
+        <div className="flex items-center space-x-2">
+          <Switch
+            checked={settingsDraft.manuallyEndBreaks}
+            onCheckedChange={(checked) =>
+              onSwitchChange("manuallyEndBreaks", checked)
+            }
+            disabled={settingsDraft.notificationType !== NotificationType.Popup}
+          />
+          <Label>Wait for me to end breaks</Label>
+        </div>
       </div>
     </SettingsCard>
   );

@@ -10,6 +10,8 @@ interface BreakProgressProps {
   breakTitle: string;
   endBreakEnabled: boolean;
   onEndBreak: () => void;
+  onCountdownComplete: () => void;
+  breakOver?: boolean;
   settings: Settings;
   textColor: string;
   isClosing?: boolean;
@@ -21,6 +23,8 @@ export function BreakProgress({
   breakTitle,
   endBreakEnabled,
   onEndBreak,
+  onCountdownComplete,
+  breakOver = false,
   settings,
   textColor,
   isClosing = false,
@@ -34,6 +38,10 @@ export function BreakProgress({
   const soundPlayedRef = useRef(false);
   const isClosingRef = useRef(isClosing);
   isClosingRef.current = isClosing;
+  // Read the latest callback through a ref so a new callback identity (e.g.
+  // when the break-over state changes) doesn't restart the countdown.
+  const onCountdownCompleteRef = useRef(onCountdownComplete);
+  onCountdownCompleteRef.current = onCountdownComplete;
 
   const isPrimaryWindow = useMemo(() => {
     const urlParams = new URLSearchParams(window.location.search);
@@ -76,12 +84,19 @@ export function BreakProgress({
         const now = moment();
 
         if (now > moment(breakEndTime)) {
-          // Always track break completion, regardless of which window triggers it
-          const breakDurationMs =
-            new Date().getTime() - breakStartTime.getTime();
-          ipcRenderer.invokeCompleteBreakTracking(breakDurationMs);
+          // When the user ends breaks manually, completion is tracked by the
+          // main process once they click "Back to work" and the windows close,
+          // so the time since last break starts from then.
+          if (!settings.manuallyEndBreaks) {
+            // Always track break completion, regardless of which window triggers it
+            const breakDurationMs =
+              new Date().getTime() - breakStartTime.getTime();
+            ipcRenderer.invokeCompleteBreakTracking(breakDurationMs);
+          }
 
-          onEndBreak();
+          setProgress(1);
+          setTimeRemaining({ hours: 0, minutes: 0, seconds: 0 });
+          onCountdownCompleteRef.current();
           return;
         }
 
@@ -106,13 +121,7 @@ export function BreakProgress({
         clearTimeout(timeoutId);
       }
     };
-  }, [
-    onEndBreak,
-    settings,
-    breakStartTime,
-    isPrimaryWindow,
-    sharedBreakEndTime,
-  ]);
+  }, [settings, breakStartTime, isPrimaryWindow, sharedBreakEndTime]);
 
   const fadeIn = {
     initial: { opacity: 0 },
@@ -137,9 +146,21 @@ export function BreakProgress({
           className="text-3xl font-semibold tracking-tight"
           style={{ color: textColor }}
         >
-          {breakTitle}
+          {breakOver ? "Break over" : breakTitle}
         </h1>
-        {endBreakEnabled && (
+        {breakOver && (
+          <Button
+            className="hover:opacity-90"
+            onClick={onEndBreak}
+            style={{
+              backgroundColor: textColor,
+              color: settings.backgroundColor,
+            }}
+          >
+            Back to work
+          </Button>
+        )}
+        {endBreakEnabled && !breakOver && (
           <Button
             className="!bg-transparent hover:!bg-black/10 active:!bg-black/20 border-white/20"
             onClick={onEndBreak}
@@ -159,7 +180,7 @@ export function BreakProgress({
         className="text-lg opacity-80 font-medium whitespace-pre-line"
         style={{ color: textColor }}
       >
-        {breakMessage}
+        {breakOver ? "Ready when you are." : breakMessage}
       </div>
 
       <div className="w-full">
