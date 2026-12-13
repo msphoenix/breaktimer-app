@@ -20,7 +20,10 @@ vi.mock("electron-log", () => ({ default: { info: vi.fn() } }));
 vi.mock("./ipc", () => ({ sendIpc: vi.fn() }));
 vi.mock("./notifications", () => ({ showNotification: vi.fn() }));
 vi.mock("./store", () => ({ getSettings: () => harness.settings }));
-vi.mock("./tray", () => ({ buildTray: harness.buildTray }));
+vi.mock("./tray", () => ({
+  buildTray: harness.buildTray,
+  updateTrayTitleEverySecond: vi.fn(),
+}));
 vi.mock("./windows", () => ({
   createBreakWindows: harness.createBreakWindows,
 }));

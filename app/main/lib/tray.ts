@@ -3,7 +3,7 @@ import log from "electron-log";
 import moment from "moment";
 import path from "path";
 import packageJson from "../../../package.json";
-import { TrayTextMode } from "../../types/settings";
+import { Settings, TrayTextMode } from "../../types/settings";
 import {
   checkIdle,
   checkInWorkingHours,
@@ -18,10 +18,13 @@ import {
   setDisableEndTime,
   setSettings,
 } from "./store";
+import { formatClockDuration, formatCompactDuration } from "./tray-format";
 import { closeBreakWindows, createSettingsWindow } from "./windows";
 
 let tray: Tray;
 let lastMinsLeft = 0;
+// Last text passed to tray.setTitle, so it's only called when the text changes
+let lastTrayTitle: string | null = null;
 
 const rootPath = path.dirname(app.getPath("exe"));
 const resourcesPath =
@@ -60,25 +63,7 @@ function getDisableTimeRemaining(): string {
   }
 }
 
-function formatCompactDuration(seconds: number): string {
-  if (seconds < 60) {
-    return "<1m";
-  }
-
-  const totalMinutes = Math.floor(seconds / 60);
-  const hours = Math.floor(totalMinutes / 60);
-  const minutes = totalMinutes % 60;
-
-  if (hours > 0) {
-    return minutes > 0 ? `${hours}h${minutes}m` : `${hours}h`;
-  }
-
-  return `${totalMinutes}m`;
-}
-
-function getTrayTitle(): string | null {
-  const settings = getSettings();
-
+function getTrayTitle(settings: Settings = getSettings()): string | null {
   if (!settings.trayTextEnabled) return null;
   if (!settings.breaksEnabled) return null;
   if (!checkInWorkingHours()) return null;
@@ -90,17 +75,44 @@ function getTrayTitle(): string | null {
 
       if (breakTime === null) return null;
 
+      if (settings.trayTextShowSeconds) {
+        // Round up so the countdown reaches 0:00 as the break starts
+        const msLeft = breakTime.diff(moment(), "milliseconds");
+        return ` ${formatClockDuration(Math.max(Math.ceil(msLeft / 1000), 0))}`;
+      }
+
       const secondsLeft = Math.max(breakTime.diff(moment(), "seconds"), 0);
       return ` ${formatCompactDuration(secondsLeft)}`;
     }
     case TrayTextMode.TimeSinceLastBreak: {
       const secondsSinceLastBreak = getTimeSinceLastCompletedBreak();
       if (secondsSinceLastBreak === null) return null;
-      return ` ${formatCompactDuration(secondsSinceLastBreak)}`;
+      return settings.trayTextShowSeconds
+        ? ` ${formatClockDuration(secondsSinceLastBreak)}`
+        : ` ${formatCompactDuration(secondsSinceLastBreak)}`;
     }
     default:
       return null;
   }
+}
+
+// Updates only the menu bar text (macOS), without rebuilding the menu, so an
+// open menu doesn't flicker or close.
+export function updateTrayTitle(settings?: Settings): void {
+  if (process.platform !== "darwin" || !tray) return;
+
+  const title = getTrayTitle(settings) ?? "";
+  if (title === lastTrayTitle) return;
+
+  tray.setTitle(title, { fontType: "monospacedDigit" });
+  lastTrayTitle = title;
+}
+
+// Called every second by the break timer's tick. Only does anything with
+// "Show seconds" on, so with it off the text updates every 5 seconds as before.
+export function updateTrayTitleEverySecond(settings: Settings): void {
+  if (!settings.trayTextEnabled || !settings.trayTextShowSeconds) return;
+  updateTrayTitle(settings);
 }
 
 export function buildTray(): void {
@@ -132,10 +144,7 @@ export function buildTray(): void {
   let settings = getSettings();
   const breaksEnabled = settings.breaksEnabled;
 
-  if (process.platform === "darwin") {
-    const trayTitle = getTrayTitle();
-    tray.setTitle(trayTitle ?? "", { fontType: "monospacedDigit" });
-  }
+  updateTrayTitle(settings);
 
   const setBreaksEnabled = (breaksEnabled: boolean): void => {
     if (breaksEnabled) {
@@ -285,7 +294,6 @@ export function buildTray(): void {
 export function initTray(): void {
   buildTray();
   let lastDisableText = getDisableTimeRemaining();
-  let lastTrayTitle = getTrayTitle();
 
   setInterval(() => {
     checkDisableTimeout();
@@ -296,13 +304,8 @@ export function initTray(): void {
       lastDisableText = currentDisableText;
     }
 
-    if (process.platform === "darwin") {
-      const currentTrayTitle = getTrayTitle();
-      if (currentTrayTitle !== lastTrayTitle) {
-        buildTray();
-        lastTrayTitle = currentTrayTitle;
-      }
-    }
+    // Only the text changed: update it without rebuilding the menu
+    updateTrayTitle();
 
     const breakTime = getBreakTime();
     if (breakTime === null) {

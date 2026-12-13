@@ -12,7 +12,7 @@ import {
 import { sendIpc } from "./ipc";
 import { showNotification } from "./notifications";
 import { getSettings } from "./store";
-import { buildTray } from "./tray";
+import { buildTray, updateTrayTitleEverySecond } from "./tray";
 import { createBreakWindows } from "./windows";
 
 // Helper function to strip HTML tags from text
@@ -352,8 +352,8 @@ export function wasStartedFromTray(): boolean {
 }
 
 function tick(): void {
+  const settings = getSettings();
   try {
-    const settings = getSettings();
     const now = moment();
     const inWorkingHours = checkInWorkingHoursAt(now, settings);
     const wasInWorkingHours = lastTick
@@ -424,6 +424,9 @@ function tick(): void {
     }
   } finally {
     lastTick = new Date();
+    // Reuses this timer for the menu bar text with seconds, rather than
+    // adding another one that would wake the app up separately.
+    updateTrayTitleEverySecond(settings);
   }
 }
 
