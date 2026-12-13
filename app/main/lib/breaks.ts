@@ -11,7 +11,7 @@ import {
 } from "../../types/settings";
 import { sendIpc } from "./ipc";
 import { showNotification } from "./notifications";
-import { getSettings } from "./store";
+import { getSettings, isWorkingHoursOverrideActive } from "./store";
 import { buildTray } from "./tray";
 import { createBreakWindows } from "./windows";
 
@@ -282,8 +282,14 @@ function checkInWorkingHoursAt(
   );
 }
 
-export function checkInWorkingHours(): boolean {
+// Working hours as configured in settings, ignoring any tray override.
+export function checkInScheduledWorkingHours(): boolean {
   return checkInWorkingHoursAt(moment(), getSettings());
+}
+
+// Whether breaks should currently run, taking the tray override into account.
+export function checkInWorkingHours(): boolean {
+  return isWorkingHoursOverrideActive() || checkInScheduledWorkingHours();
 }
 
 enum IdleState {
@@ -355,9 +361,11 @@ function tick(): void {
   try {
     const settings = getSettings();
     const now = moment();
-    const inWorkingHours = checkInWorkingHoursAt(now, settings);
+    const overrideActive = isWorkingHoursOverrideActive();
+    const inWorkingHours =
+      overrideActive || checkInWorkingHoursAt(now, settings);
     const wasInWorkingHours = lastTick
-      ? checkInWorkingHoursAt(moment(lastTick), settings)
+      ? overrideActive || checkInWorkingHoursAt(moment(lastTick), settings)
       : inWorkingHours;
 
     if (!wasInWorkingHours && inWorkingHours) {

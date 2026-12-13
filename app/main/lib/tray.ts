@@ -1,4 +1,4 @@
-import { app, dialog, Menu, Tray } from "electron";
+import { app, dialog, Menu, MenuItemConstructorOptions, Tray } from "electron";
 import log from "electron-log";
 import moment from "moment";
 import path from "path";
@@ -6,17 +6,22 @@ import packageJson from "../../../package.json";
 import { TrayTextMode } from "../../types/settings";
 import {
   checkIdle,
+  checkInScheduledWorkingHours,
   checkInWorkingHours,
   getBreakTime,
   getTimeSinceLastCompletedBreak,
   isHavingBreak,
+  resetTimeSinceLastBreak,
   startBreakNow,
 } from "./breaks";
 import {
   getDisableEndTime,
   getSettings,
+  getWorkingHoursOverrideEndTime,
+  isWorkingHoursOverrideActive,
   setDisableEndTime,
   setSettings,
+  setWorkingHoursOverride,
 } from "./store";
 import { closeBreakWindows, createSettingsWindow } from "./windows";
 
@@ -40,13 +45,36 @@ function checkDisableTimeout() {
   }
 }
 
+function checkWorkingHoursOverrideTimeout() {
+  const endTime = getWorkingHoursOverrideEndTime();
+
+  if (endTime && Date.now() >= endTime) {
+    log.info("Working hours override expired");
+    setWorkingHoursOverride(false);
+    buildTray();
+  }
+}
+
 function getDisableTimeRemaining(): string {
-  const disableEndTime = getDisableEndTime();
-  if (!disableEndTime) {
+  return formatTimeRemaining(getDisableEndTime());
+}
+
+function getWorkingHoursOverrideText(): string {
+  if (!isWorkingHoursOverrideActive()) {
+    return "";
+  }
+  const remaining = formatTimeRemaining(getWorkingHoursOverrideEndTime());
+  return remaining
+    ? `Ignoring working hours for ${remaining}`
+    : "Ignoring working hours";
+}
+
+function formatTimeRemaining(endTime: number | null): string {
+  if (!endTime) {
     return "";
   }
 
-  const remainingMs = disableEndTime - Date.now();
+  const remainingMs = endTime - Date.now();
   const remainingMinutes = Math.floor(remainingMs / 60000);
   const remainingHours = Math.floor(remainingMinutes / 60);
   const remainingDisplayMinutes = remainingMinutes % 60;
@@ -152,6 +180,7 @@ export function buildTray(): void {
 
   const disableIndefinitely = (): void => {
     log.info("Disabled breaks indefinitely");
+    setWorkingHoursOverride(false);
     setBreaksEnabled(false);
   };
 
@@ -166,10 +195,62 @@ export function buildTray(): void {
       log.info(`Disabled breaks for ${minutes}m`);
     }
 
+    setWorkingHoursOverride(false);
     setBreaksEnabled(false);
     const endTime = Date.now() + duration;
     setDisableEndTime(endTime);
     buildTray();
+  };
+
+  // Run breaks outside working hours until endTime (null = until switched
+  // off). Also turns breaks back on if they were disabled.
+  const ignoreWorkingHoursUntil = (endTime: number | null): void => {
+    log.info(
+      endTime
+        ? `Ignoring working hours until ${moment(endTime).format("YYYY-MM-DD HH:mm")}`
+        : "Ignoring working hours indefinitely",
+    );
+    setWorkingHoursOverride(true, endTime);
+    resetTimeSinceLastBreak("Reset time since last break [ignore-hours]");
+
+    const currentSettings = getSettings();
+    if (!currentSettings.breaksEnabled) {
+      setBreaksEnabled(true);
+    } else {
+      buildTray();
+    }
+  };
+
+  const useWorkingHoursAgain = (): void => {
+    log.info("Using working hours again");
+    setWorkingHoursOverride(false);
+    buildTray();
+  };
+
+  const endOfToday = (): number => {
+    const now = new Date();
+    return new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate(),
+      23,
+      59,
+      59,
+    ).getTime();
+  };
+
+  const durationSubmenu = (
+    onPick: (endTime: number | null) => void,
+  ): MenuItemConstructorOptions[] => {
+    const inMs = (ms: number) => () => onPick(Date.now() + ms);
+    return [
+      { label: "Indefinitely", click: () => onPick(null) },
+      { label: "30 minutes", click: inMs(30 * 60 * 1000) },
+      { label: "1 hour", click: inMs(60 * 60 * 1000) },
+      { label: "2 hours", click: inMs(2 * 60 * 60 * 1000) },
+      { label: "4 hours", click: inMs(4 * 60 * 60 * 1000) },
+      { label: "Rest of day", click: () => onPick(endOfToday()) },
+    ];
   };
 
   const createAboutWindow = (): void => {
@@ -189,6 +270,8 @@ export function buildTray(): void {
 
   const breakTime = getBreakTime();
   const inWorkingHours = checkInWorkingHours();
+  const inScheduledWorkingHours = checkInScheduledWorkingHours();
+  const overrideActive = isWorkingHoursOverrideActive();
   const idle = checkIdle();
   const havingBreak = isHavingBreak();
   const minsLeft = breakTime?.diff(moment(), "minutes");
@@ -228,6 +311,11 @@ export function buildTray(): void {
       enabled: false,
     },
     {
+      label: getWorkingHoursOverrideText(),
+      visible: overrideActive,
+      enabled: false,
+    },
+    {
       label: `Idle`,
       visible: idle,
       enabled: false,
@@ -239,29 +327,22 @@ export function buildTray(): void {
       visible: !breaksEnabled,
     },
     {
+      label: "Enable outside working hours...",
+      submenu: durationSubmenu(ignoreWorkingHoursUntil),
+      visible: !inScheduledWorkingHours && !overrideActive,
+    },
+    {
+      label: "Use working hours again",
+      click: useWorkingHoursAgain,
+      visible: overrideActive,
+    },
+    {
       label: "Disable...",
-      submenu: [
-        { label: "Indefinitely", click: disableIndefinitely },
-        { label: "30 minutes", click: () => disableBreaksFor(30 * 60 * 1000) },
-        { label: "1 hour", click: () => disableBreaksFor(60 * 60 * 1000) },
-        { label: "2 hours", click: () => disableBreaksFor(2 * 60 * 60 * 1000) },
-        { label: "4 hours", click: () => disableBreaksFor(4 * 60 * 60 * 1000) },
-        {
-          label: "Rest of day",
-          click: () => {
-            const now = new Date();
-            const endOfDay = new Date(
-              now.getFullYear(),
-              now.getMonth(),
-              now.getDate(),
-              23,
-              59,
-              59,
-            );
-            disableBreaksFor(endOfDay.getTime() - now.getTime());
-          },
-        },
-      ],
+      submenu: durationSubmenu((endTime) =>
+        endTime === null
+          ? disableIndefinitely()
+          : disableBreaksFor(endTime - Date.now()),
+      ),
       visible: breaksEnabled,
     },
     {
@@ -285,15 +366,23 @@ export function buildTray(): void {
 export function initTray(): void {
   buildTray();
   let lastDisableText = getDisableTimeRemaining();
+  let lastOverrideText = getWorkingHoursOverrideText();
   let lastTrayTitle = getTrayTitle();
 
   setInterval(() => {
     checkDisableTimeout();
+    checkWorkingHoursOverrideTimeout();
 
     const currentDisableText = getDisableTimeRemaining();
     if (currentDisableText !== lastDisableText) {
       buildTray();
       lastDisableText = currentDisableText;
+    }
+
+    const currentOverrideText = getWorkingHoursOverrideText();
+    if (currentOverrideText !== lastOverrideText) {
+      buildTray();
+      lastOverrideText = currentOverrideText;
     }
 
     if (process.platform === "darwin") {

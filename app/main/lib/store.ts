@@ -107,6 +107,8 @@ const store = new Store({
     appInitialized: false,
     settingsVersion: 0,
     disableEndTime: null,
+    workingHoursOverride: false,
+    workingHoursOverrideEndTime: null,
   },
 });
 
@@ -194,4 +196,26 @@ export function setDisableEndTime(endTime: number | null): void {
 
 export function getDisableEndTime(): number | null {
   return store.get("disableEndTime");
+}
+
+export function setWorkingHoursOverride(
+  active: boolean,
+  endTime: number | null = null,
+): void {
+  store.set("workingHoursOverride", active);
+  store.set("workingHoursOverrideEndTime", active ? endTime : null);
+}
+
+export function getWorkingHoursOverrideEndTime(): number | null {
+  return store.get("workingHoursOverrideEndTime");
+}
+
+// True while the user has chosen to ignore working hours from the tray, either
+// indefinitely (no end time) or until the chosen end time.
+export function isWorkingHoursOverrideActive(): boolean {
+  if (!store.get("workingHoursOverride")) {
+    return false;
+  }
+  const endTime = getWorkingHoursOverrideEndTime();
+  return endTime === null || Date.now() < endTime;
 }

@@ -13,13 +13,17 @@ const harness = vi.hoisted(() => ({
   getSystemIdleState: vi.fn<PowerMonitor["getSystemIdleState"]>(() => "active"),
   powerMonitor: {} as Pick<PowerMonitor, "getSystemIdleState">,
   settings: {} as Settings,
+  workingHoursOverride: false,
 }));
 
 vi.mock("electron", () => ({}));
 vi.mock("electron-log", () => ({ default: { info: vi.fn() } }));
 vi.mock("./ipc", () => ({ sendIpc: vi.fn() }));
 vi.mock("./notifications", () => ({ showNotification: vi.fn() }));
-vi.mock("./store", () => ({ getSettings: () => harness.settings }));
+vi.mock("./store", () => ({
+  getSettings: () => harness.settings,
+  isWorkingHoursOverrideActive: () => harness.workingHoursOverride,
+}));
 vi.mock("./tray", () => ({ buildTray: harness.buildTray }));
 vi.mock("./windows", () => ({
   createBreakWindows: harness.createBreakWindows,
@@ -93,5 +97,69 @@ describe("system suspension", () => {
     vi.advanceTimersByTime(1000);
 
     expect(breaks.getTimeSinceLastCompletedBreak()).toBe(0);
+  });
+});
+
+describe("working hours override", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    // A Sunday, with Sunday switched off in working hours
+    vi.setSystemTime(new Date("2026-08-23T12:00:00"));
+    vi.resetModules();
+    vi.clearAllMocks();
+    harness.getSystemIdleState.mockReturnValue("active");
+    harness.powerMonitor = {
+      getSystemIdleState: harness.getSystemIdleState,
+    };
+    harness.workingHoursOverride = false;
+    harness.settings = {
+      ...defaultSettings,
+      notificationType: NotificationType.Popup,
+      breakFrequencySeconds: 60,
+      workingHoursEnabled: true,
+      workingHoursSunday: {
+        ...defaultSettings.workingHoursSunday,
+        enabled: false,
+      },
+    };
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("does not schedule breaks outside working hours", async () => {
+    const breaks = await import("./breaks.js");
+    breaks.initBreaks(harness.powerMonitor);
+    vi.advanceTimersByTime(1000);
+
+    expect(breaks.checkInWorkingHours()).toBe(false);
+    expect(breaks.getBreakTime()).toBeNull();
+  });
+
+  it("schedules and starts breaks outside working hours when overridden", async () => {
+    harness.workingHoursOverride = true;
+    const breaks = await import("./breaks.js");
+    breaks.initBreaks(harness.powerMonitor);
+    vi.advanceTimersByTime(1000);
+
+    expect(breaks.checkInWorkingHours()).toBe(true);
+    expect(breaks.checkInScheduledWorkingHours()).toBe(false);
+    expect(breaks.getBreakTime()).not.toBeNull();
+
+    vi.advanceTimersByTime(61 * 1000);
+    expect(harness.createBreakWindows).toHaveBeenCalledOnce();
+  });
+
+  it("clears the scheduled break when the override ends", async () => {
+    harness.workingHoursOverride = true;
+    const breaks = await import("./breaks.js");
+    breaks.initBreaks(harness.powerMonitor);
+    vi.advanceTimersByTime(1000);
+    expect(breaks.getBreakTime()).not.toBeNull();
+
+    harness.workingHoursOverride = false;
+    vi.advanceTimersByTime(1000);
+    expect(breaks.getBreakTime()).toBeNull();
   });
 });
