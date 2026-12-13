@@ -8,9 +8,12 @@ import {
   checkIdle,
   checkInWorkingHours,
   getBreakTime,
+  getPausedRemainingMs,
   getTimeSinceLastCompletedBreak,
   isHavingBreak,
+  isPaused,
   startBreakNow,
+  togglePause,
 } from "./breaks";
 import {
   getDisableEndTime,
@@ -21,6 +24,9 @@ import {
 import { closeBreakWindows, createSettingsWindow } from "./windows";
 
 let tray: Tray;
+// On macOS the menu is opened from the click handler instead of being attached
+// with setContextMenu, so that right-click can pause instead of opening it.
+let currentMenu: Menu | null = null;
 let lastMinsLeft = 0;
 
 const rootPath = path.dirname(app.getPath("exe"));
@@ -77,6 +83,12 @@ function formatCompactDuration(seconds: number): string {
 }
 
 function getTrayTitle(): string | null {
+  // Shown even with Menu Bar Text off, so a pause is always visible
+  const pausedRemainingMs = getPausedRemainingMs();
+  if (pausedRemainingMs !== null) {
+    return ` ⏸ ${formatCompactDuration(pausedRemainingMs / 1000)}`;
+  }
+
   const settings = getSettings();
 
   if (!settings.trayTextEnabled) return null;
@@ -125,6 +137,21 @@ export function buildTray(): void {
     if (process.platform === "win32") {
       tray.on("click", () => {
         tray.popUpContextMenu();
+      });
+    }
+
+    // On macOS, left-click opens the menu and right-click pauses or resumes
+    // the work timer. Ignore double clicks so quick clicks all register.
+    if (process.platform === "darwin") {
+      tray.setIgnoreDoubleClickEvents(true);
+      tray.on("click", () => {
+        if (currentMenu) {
+          tray.popUpContextMenu(currentMenu);
+        }
+      });
+      tray.on("right-click", () => {
+        log.info("Tray right-clicked: toggle pause");
+        togglePause();
       });
     }
   }
@@ -191,12 +218,25 @@ export function buildTray(): void {
   const inWorkingHours = checkInWorkingHours();
   const idle = checkIdle();
   const havingBreak = isHavingBreak();
-  const minsLeft = breakTime?.diff(moment(), "minutes");
+  const paused = isPaused();
+  const pausedRemainingMs = getPausedRemainingMs();
+  const minsLeft =
+    pausedRemainingMs !== null
+      ? Math.floor(pausedRemainingMs / 60000)
+      : breakTime?.diff(moment(), "minutes");
 
   let nextBreak = "";
 
   if (minsLeft !== undefined) {
-    if (minsLeft > 1) {
+    if (paused) {
+      if (minsLeft > 1) {
+        nextBreak = `Paused, ${minsLeft} minutes left`;
+      } else if (minsLeft === 1) {
+        nextBreak = `Paused, 1 minute left`;
+      } else {
+        nextBreak = `Paused, less than a minute left`;
+      }
+    } else if (minsLeft > 1) {
       nextBreak = `Next break in ${minsLeft} minutes`;
     } else if (minsLeft === 1) {
       nextBreak = `Next break in 1 minute`;
@@ -211,10 +251,11 @@ export function buildTray(): void {
     {
       label: nextBreak,
       visible:
-        breakTime !== null &&
-        inWorkingHours &&
-        settings.breaksEnabled &&
-        !havingBreak,
+        paused ||
+        (breakTime !== null &&
+          inWorkingHours &&
+          settings.breaksEnabled &&
+          !havingBreak),
       enabled: false,
     },
     {
@@ -278,8 +319,13 @@ export function buildTray(): void {
     { label: "Quit", click: quit },
   ]);
 
-  // Call this again for Linux because we modified the context menu
-  tray.setContextMenu(contextMenu);
+  if (process.platform === "darwin") {
+    // Opened by the click handler; see currentMenu
+    currentMenu = contextMenu;
+  } else {
+    // Call this again for Linux because we modified the context menu
+    tray.setContextMenu(contextMenu);
+  }
 }
 
 export function initTray(): void {
