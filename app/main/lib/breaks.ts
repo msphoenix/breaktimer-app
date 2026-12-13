@@ -49,12 +49,35 @@ let currentBreakSession: number | null = null;
 // Start of the current time away (idle, locked or asleep), for counting
 // natural breaks towards long-break sessions.
 let awayStart: Date | null = null;
+// While paused (right-click on the macOS menu bar icon), the remaining work
+// time is frozen here and breakTime is null. pausedDay is the day the pause
+// started: a pause ends automatically on a new day.
+let pausedRemainingMs: number | null = null;
+let pausedDay: string | null = null;
 
 let lastCompletedBreakTime: Date | null = new Date();
 let currentBreakStartTime: Date | null = null;
 
 export function getBreakTime(): BreakTime {
   return breakTime;
+}
+
+export function isPaused(): boolean {
+  return pausedRemainingMs !== null;
+}
+
+export function getPausedRemainingMs(): number | null {
+  return pausedRemainingMs;
+}
+
+function dayKey(date: moment.Moment): string {
+  return date.format("YYYY-MM-DD");
+}
+
+function endPause(context: string): void {
+  pausedRemainingMs = null;
+  pausedDay = null;
+  log.info(`Pause ended [${context}]`);
 }
 
 export function getBreakLengthSeconds(): number {
@@ -397,6 +420,9 @@ function checkBreak(): void {
 }
 
 export function startBreakNow(): void {
+  if (pausedRemainingMs !== null) {
+    endPause("break started from tray");
+  }
   startedFromTray = true;
   breakTime = moment();
   doBreak();
@@ -411,7 +437,12 @@ export function wasStartedFromTray(): boolean {
 export function resetSessionsAndWorkTimer(): void {
   resetSessions();
 
-  if (breakTime !== null && !havingBreak) {
+  if (pausedRemainingMs !== null) {
+    // Restarting the work timer also ends a pause
+    endPause("sessions reset");
+    resetTimeSinceLastBreak("Reset time since last break [reset-sessions]");
+    scheduleNextBreak();
+  } else if (breakTime !== null && !havingBreak) {
     resetTimeSinceLastBreak("Reset time since last break [reset-sessions]");
     scheduleNextBreak();
   } else {
@@ -475,10 +506,69 @@ function trackNaturalBreak(
   }
 }
 
+// Right-click on the macOS menu bar icon. Pausing freezes the remaining work
+// time; it only starts when breaks are running (enabled, in working hours, a
+// break scheduled, not in a break). Resuming is always possible and continues
+// from exactly the frozen time.
+export function togglePause(): void {
+  if (pausedRemainingMs !== null) {
+    breakTime = moment().add(pausedRemainingMs, "milliseconds");
+    endPause("resumed");
+    // Don't let idle or lock time from before the pause count afterwards
+    idleStart = null;
+    lockStart = null;
+    awayStart = null;
+    log.info(
+      `Work timer resumed [scheduledFor=${breakTime.format("HH:mm:ss")}]`,
+    );
+    buildTray();
+    return;
+  }
+
+  const settings = getSettings();
+  if (
+    havingBreak ||
+    !settings.breaksEnabled ||
+    !checkInWorkingHours() ||
+    breakTime === null
+  ) {
+    log.info("Pause ignored: breaks are not currently running");
+    return;
+  }
+
+  pausedRemainingMs = Math.max(breakTime.diff(moment(), "milliseconds"), 0);
+  pausedDay = dayKey(moment());
+  breakTime = null;
+  idleStart = null;
+  lockStart = null;
+  // Time away during a pause isn't a natural break for long-break sessions
+  awayStart = null;
+  log.info(
+    `Work timer paused [remaining=${Math.round(pausedRemainingMs / 1000)}s]`,
+  );
+  buildTray();
+}
+
 function tick(): void {
   const settings = getSettings();
   try {
     const now = moment();
+
+    // While paused: no breaks, no idle/lock/sleep detection, no rescheduling.
+    // The pause ends when breaks are disabled or on a new day; the normal
+    // logic below then starts a fresh timer if breaks should run.
+    if (pausedRemainingMs !== null) {
+      if (!settings.breaksEnabled) {
+        endPause("breaks disabled");
+        buildTray();
+      } else if (dayKey(now) !== pausedDay) {
+        endPause("new day");
+        resetTimeSinceLastBreak("Reset time since last break [new-day]");
+      } else {
+        return;
+      }
+    }
+
     const overrideActive = isWorkingHoursOverrideActive();
     const inWorkingHours =
       overrideActive || checkInWorkingHoursAt(now, settings);
@@ -564,7 +654,13 @@ export function initBreaks(systemIdleMonitor?: SystemIdleMonitor): void {
 
   const settings: Settings = getSettings();
 
-  if (settings.breaksEnabled) {
+  // Called on every settings save: keep a pause while breaks stay enabled,
+  // end it if they were disabled.
+  if (pausedRemainingMs !== null && !settings.breaksEnabled) {
+    endPause("breaks disabled");
+  }
+
+  if (settings.breaksEnabled && pausedRemainingMs === null) {
     scheduleNextBreak();
   }
 

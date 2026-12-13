@@ -345,3 +345,214 @@ describe("long breaks", () => {
     expect(harness.sessionState).toEqual({ count: 4, date: today });
   });
 });
+
+describe("pause", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    // A Monday; working hours default to 09:00-18:00 on weekdays
+    vi.setSystemTime(new Date("2026-08-24T10:00:00"));
+    vi.resetModules();
+    vi.clearAllMocks();
+    harness.getSystemIdleState.mockReturnValue("active");
+    harness.powerMonitor = {
+      getSystemIdleState: harness.getSystemIdleState,
+    };
+    harness.workingHoursOverride = false;
+    harness.sessionState = { count: 1, date: "" };
+    harness.settings = {
+      ...defaultSettings,
+      notificationType: NotificationType.Popup,
+      breakFrequencySeconds: 60,
+      idleResetEnabled: true,
+      idleResetLengthSeconds: 5,
+    };
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function startTimer() {
+    const breaks = await import("./breaks.js");
+    breaks.initBreaks(harness.powerMonitor);
+    vi.advanceTimersByTime(1000);
+    expect(breaks.getBreakTime()).not.toBeNull();
+    return breaks;
+  }
+
+  function msLeft(breaks: typeof import("./breaks.js")) {
+    return breaks.getBreakTime()!.diff(moment(), "milliseconds");
+  }
+
+  it("freezes the remaining time and resumes from exactly that time", async () => {
+    const breaks = await startTimer();
+    vi.advanceTimersByTime(20 * 1000);
+    const remaining = msLeft(breaks);
+
+    breaks.togglePause();
+    expect(breaks.isPaused()).toBe(true);
+    expect(breaks.getBreakTime()).toBeNull();
+    expect(breaks.getPausedRemainingMs()).toBe(remaining);
+
+    vi.advanceTimersByTime(5 * 60 * 1000);
+    expect(harness.createBreakWindows).not.toHaveBeenCalled();
+    expect(breaks.getPausedRemainingMs()).toBe(remaining);
+
+    breaks.togglePause();
+    expect(breaks.isPaused()).toBe(false);
+    expect(msLeft(breaks)).toBe(remaining);
+
+    vi.advanceTimersByTime(remaining + 1500);
+    expect(harness.createBreakWindows).toHaveBeenCalledOnce();
+  });
+
+  it("does not reset anything for idle, lock or sleep while paused", async () => {
+    const breaks = await startTimer();
+    vi.advanceTimersByTime(20 * 1000);
+    const remaining = msLeft(breaks);
+    breaks.togglePause();
+    const sinceBefore = breaks.getTimeSinceLastCompletedBreak()!;
+
+    harness.getSystemIdleState.mockReturnValue("idle");
+    vi.advanceTimersByTime(2 * 60 * 1000);
+    harness.getSystemIdleState.mockReturnValue("locked");
+    vi.advanceTimersByTime(2 * 60 * 1000);
+    harness.getSystemIdleState.mockReturnValue("active");
+    // Asleep for 10 minutes
+    vi.setSystemTime(new Date(Date.now() + 10 * 60 * 1000));
+    vi.advanceTimersByTime(2000);
+
+    expect(breaks.isPaused()).toBe(true);
+    expect(breaks.getTimeSinceLastCompletedBreak()!).toBeGreaterThan(
+      sinceBefore,
+    );
+
+    breaks.togglePause();
+    expect(msLeft(breaks)).toBe(remaining);
+  });
+
+  it("ends the pause on a new day with a fresh timer", async () => {
+    harness.settings = { ...harness.settings, workingHoursEnabled: false };
+    vi.setSystemTime(new Date("2026-08-24T23:59:30"));
+    const breaks = await startTimer();
+    vi.advanceTimersByTime(20 * 1000);
+    breaks.togglePause();
+
+    // Paused at 23:59:51; just past midnight
+    vi.advanceTimersByTime(10 * 1000);
+
+    expect(breaks.isPaused()).toBe(false);
+    expect(breaks.getTimeSinceLastCompletedBreak()).toBeLessThanOrEqual(1);
+    const left = msLeft(breaks);
+    expect(left).toBeGreaterThan(58 * 1000);
+    expect(left).toBeLessThanOrEqual(60 * 1000);
+  });
+
+  it("does not pause during a break", async () => {
+    const breaks = await startTimer();
+    breaks.startBreakNow();
+
+    breaks.togglePause();
+
+    expect(breaks.isPaused()).toBe(false);
+  });
+
+  it("does not pause when breaks are disabled", async () => {
+    harness.settings = { ...harness.settings, breaksEnabled: false };
+    const breaks = await import("./breaks.js");
+    breaks.initBreaks(harness.powerMonitor);
+    vi.advanceTimersByTime(1000);
+
+    breaks.togglePause();
+
+    expect(breaks.isPaused()).toBe(false);
+  });
+
+  it("does not pause outside working hours", async () => {
+    vi.setSystemTime(new Date("2026-08-24T07:00:00"));
+    const breaks = await import("./breaks.js");
+    breaks.initBreaks(harness.powerMonitor);
+    vi.advanceTimersByTime(1000);
+
+    breaks.togglePause();
+
+    expect(breaks.isPaused()).toBe(false);
+  });
+
+  it("can always resume, even after working hours end", async () => {
+    vi.setSystemTime(new Date("2026-08-24T17:59:30"));
+    const breaks = await startTimer();
+    breaks.togglePause();
+    // Working hours include the 18:00 minute, so go past 18:01
+    vi.advanceTimersByTime(2 * 60 * 1000);
+    expect(breaks.checkInWorkingHours()).toBe(false);
+
+    breaks.togglePause();
+
+    expect(breaks.isPaused()).toBe(false);
+  });
+
+  it("keeps the pause when settings are saved", async () => {
+    const breaks = await startTimer();
+    breaks.togglePause();
+    const remaining = breaks.getPausedRemainingMs();
+
+    // Saving settings calls initBreaks
+    breaks.initBreaks(harness.powerMonitor);
+    vi.advanceTimersByTime(1000);
+
+    expect(breaks.isPaused()).toBe(true);
+    expect(breaks.getBreakTime()).toBeNull();
+    expect(breaks.getPausedRemainingMs()).toBe(remaining);
+  });
+
+  it("ends the pause when breaks are disabled", async () => {
+    const breaks = await startTimer();
+    breaks.togglePause();
+
+    harness.settings = { ...harness.settings, breaksEnabled: false };
+    breaks.initBreaks(harness.powerMonitor);
+
+    expect(breaks.isPaused()).toBe(false);
+  });
+
+  it("ends the pause when a break is started from the tray", async () => {
+    const breaks = await startTimer();
+    breaks.togglePause();
+
+    breaks.startBreakNow();
+
+    expect(breaks.isPaused()).toBe(false);
+    expect(harness.createBreakWindows).toHaveBeenCalledOnce();
+  });
+
+  it("does not count time away while paused as a natural break", async () => {
+    harness.settings = { ...harness.settings, longBreaksEnabled: true };
+    harness.sessionState = { count: 2, date: "2026-08-24" };
+    const breaks = await startTimer();
+    breaks.togglePause();
+
+    harness.getSystemIdleState.mockReturnValue("locked");
+    vi.advanceTimersByTime(20 * 60 * 1000);
+    harness.getSystemIdleState.mockReturnValue("active");
+    vi.advanceTimersByTime(1000);
+    breaks.togglePause();
+    vi.advanceTimersByTime(1000);
+
+    expect(harness.sessionState).toEqual({ count: 2, date: "2026-08-24" });
+  });
+
+  it("ends the pause and starts a fresh timer when sessions are reset", async () => {
+    harness.settings = { ...harness.settings, longBreaksEnabled: true };
+    harness.sessionState = { count: 3, date: "2026-08-24" };
+    const breaks = await startTimer();
+    vi.advanceTimersByTime(30 * 1000);
+    breaks.togglePause();
+
+    breaks.resetSessionsAndWorkTimer();
+
+    expect(breaks.isPaused()).toBe(false);
+    expect(harness.sessionState).toEqual({ count: 1, date: "2026-08-24" });
+    expect(msLeft(breaks)).toBe(60 * 1000);
+  });
+});
