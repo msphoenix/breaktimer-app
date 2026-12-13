@@ -1,5 +1,5 @@
 import { motion } from "framer-motion";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Settings, SoundType } from "../../types/settings";
 import { BreakNotification } from "./break/break-notification";
 import { BreakProgress } from "./break/break-progress";
@@ -15,6 +15,8 @@ export default function Break() {
   );
   const [ready, setReady] = useState(false);
   const [closing, setClosing] = useState(false);
+  const [breakOver, setBreakOver] = useState(false);
+  const countdownCompleteRef = useRef(false);
   const [sharedBreakEndTime, setSharedBreakEndTime] = useState<number | null>(
     null,
   );
@@ -102,19 +104,40 @@ export default function Break() {
     setClosing(true);
   }, []);
 
-  const handleEndBreak = useCallback(async () => {
+  const playEndSound = useCallback(() => {
     // Only play end sound from primary window
-    const urlParams = new URLSearchParams(window.location.search);
-    const windowId = urlParams.get("windowId");
-    const isPrimary = windowId === "0" || windowId === null;
-
-    if (isPrimary && settings && settings?.soundType !== SoundType.None) {
+    if (
+      isPrimaryBreakWindow(window.location.search) &&
+      settings &&
+      settings.soundType !== SoundType.None
+    ) {
       ipcRenderer.invokeEndSound(settings.soundType, settings.breakSoundVolume);
+    }
+  }, [settings]);
+
+  const handleEndBreak = useCallback(async () => {
+    // No chime when leaving the "Break over" screen: it played at zero
+    if (!breakOver) {
+      playEndSound();
     }
 
     // Broadcast to all windows to start their closing animations
     await ipcRenderer.invokeBreakEnd();
-  }, [settings]);
+  }, [breakOver, playEndSound]);
+
+  const handleCountdownComplete = useCallback(() => {
+    if (countdownCompleteRef.current) return;
+    countdownCompleteRef.current = true;
+
+    if (settings?.manuallyEndBreaks) {
+      // Keep the window open until the user clicks "Back to work". The next
+      // break is only scheduled once the break windows close.
+      playEndSound();
+      setBreakOver(true);
+    } else {
+      handleEndBreak();
+    }
+  }, [settings, playEndSound, handleEndBreak]);
 
   if (settings === null || allowPostpone === null) {
     return null;
@@ -189,6 +212,8 @@ export default function Break() {
             breakTitle={settings.breakTitle}
             endBreakEnabled={settings.endBreakEnabled}
             onEndBreak={handleEndBreak}
+            onCountdownComplete={handleCountdownComplete}
+            breakOver={breakOver}
             settings={settings}
             textColor={settings.textColor}
             isClosing={closing}
