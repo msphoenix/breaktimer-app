@@ -61,6 +61,9 @@ export interface Settings {
   postponeBreakEnabled: boolean;
   immediatelyStartBreaks: boolean;
   manuallyEndBreaks: boolean;
+  longBreaksEnabled: boolean;
+  longBreakInterval: number;
+  longBreakLengthSeconds: number;
 }
 
 export const defaultWorkingRange: WorkingHoursRange = {
@@ -123,6 +126,9 @@ export const defaultSettings: Settings = {
   postponeBreakEnabled: true,
   immediatelyStartBreaks: false,
   manuallyEndBreaks: false,
+  longBreaksEnabled: false,
+  longBreakInterval: 4,
+  longBreakLengthSeconds: 15 * 60,
 };
 
 export interface DayConfig {

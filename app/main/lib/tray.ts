@@ -12,8 +12,10 @@ import {
   getTimeSinceLastCompletedBreak,
   isHavingBreak,
   resetTimeSinceLastBreak,
+  resetSessionsAndWorkTimer,
   startBreakNow,
 } from "./breaks";
+import { getSessionNumber, isLongBreakDue } from "./sessions";
 import {
   getDisableEndTime,
   getSettings,
@@ -278,13 +280,17 @@ export function buildTray(): void {
 
   let nextBreak = "";
 
+  const longBreaksOn = settings.longBreaksEnabled;
+  const nextBreakName =
+    longBreaksOn && isLongBreakDue() ? "long break" : "break";
+
   if (minsLeft !== undefined) {
     if (minsLeft > 1) {
-      nextBreak = `Next break in ${minsLeft} minutes`;
+      nextBreak = `Next ${nextBreakName} in ${minsLeft} minutes`;
     } else if (minsLeft === 1) {
-      nextBreak = `Next break in 1 minute`;
+      nextBreak = `Next ${nextBreakName} in 1 minute`;
     } else {
-      nextBreak = `Next break in less than a minute`;
+      nextBreak = `Next ${nextBreakName} in less than a minute`;
     }
   }
 
@@ -320,6 +326,11 @@ export function buildTray(): void {
       visible: idle,
       enabled: false,
     },
+    {
+      label: `Session ${getSessionNumber()} of ${settings.longBreakInterval}`,
+      visible: longBreaksOn && breaksEnabled,
+      enabled: false,
+    },
     { type: "separator" },
     {
       label: "Enable",
@@ -344,6 +355,14 @@ export function buildTray(): void {
           : disableBreaksFor(endTime - Date.now()),
       ),
       visible: breaksEnabled,
+    },
+    {
+      label: "Reset sessions",
+      visible: longBreaksOn && breaksEnabled && !havingBreak,
+      click: () => {
+        log.info("Reset sessions selected");
+        resetSessionsAndWorkTimer();
+      },
     },
     {
       label: "Start break now",

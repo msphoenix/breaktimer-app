@@ -6,6 +6,22 @@ import { BreakProgress } from "./break/break-progress";
 import { isPrimaryBreakWindow } from "./break/break-window";
 import { createDarkerRgba } from "./break/utils";
 
+// "Long break", or which short break of the cycle this is, e.g. with a long
+// break after every 4 sessions: "Short break 2 of 3". Null with long breaks off.
+function getBreakLabel(info: {
+  isLongBreak: boolean;
+  sessionNumber: number | null;
+  longBreakInterval: number;
+}): string | null {
+  if (info.isLongBreak) {
+    return "Long break";
+  }
+  if (info.sessionNumber === null) {
+    return null;
+  }
+  return `Short break ${info.sessionNumber} of ${info.longBreakInterval - 1}`;
+}
+
 export default function Break() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [countingDown, setCountingDown] = useState(true);
@@ -17,21 +33,26 @@ export default function Break() {
   const [closing, setClosing] = useState(false);
   const [breakOver, setBreakOver] = useState(false);
   const countdownCompleteRef = useRef(false);
+  const [isLongBreak, setIsLongBreak] = useState(false);
+  const [breakLabel, setBreakLabel] = useState<string | null>(null);
   const [sharedBreakEndTime, setSharedBreakEndTime] = useState<number | null>(
     null,
   );
 
   useEffect(() => {
     const init = async () => {
-      const [allowPostpone, settings, timeSince, startedFromTray] =
+      const [allowPostpone, settings, timeSince, startedFromTray, breakInfo] =
         await Promise.all([
           ipcRenderer.invokeGetAllowPostpone(),
           ipcRenderer.invokeGetSettings() as Promise<Settings>,
           ipcRenderer.invokeGetTimeSinceLastBreak(),
           ipcRenderer.invokeWasStartedFromTray(),
+          ipcRenderer.invokeGetBreakInfo(),
         ]);
 
       setAllowPostpone(allowPostpone);
+      setIsLongBreak(breakInfo.isLongBreak);
+      setBreakLabel(getBreakLabel(breakInfo));
       setSettings(settings);
       setTimeSinceLastBreak(timeSince);
 
@@ -164,6 +185,7 @@ export default function Break() {
               settings.skipBreakEnabled && !settings.immediatelyStartBreaks
             }
             timeSinceLastBreak={timeSinceLastBreak}
+            isLongBreak={isLongBreak}
             textColor={settings.textColor}
             backgroundColor={settings.backgroundColor}
           />
@@ -211,6 +233,7 @@ export default function Break() {
             breakMessage={settings.breakMessage}
             breakTitle={settings.breakTitle}
             endBreakEnabled={settings.endBreakEnabled}
+            breakLabel={breakLabel}
             onEndBreak={handleEndBreak}
             onCountdownComplete={handleCountdownComplete}
             breakOver={breakOver}

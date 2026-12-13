@@ -1,12 +1,14 @@
 import { BrowserWindow, ipcMain, IpcMainInvokeEvent, screen } from "electron";
 import log from "electron-log";
-import { IpcChannel } from "../../types/ipc";
+import { BreakInfo, IpcChannel } from "../../types/ipc";
 import { Settings, SoundType } from "../../types/settings";
 import {
   completeBreakTracking,
   getAllowPostpone,
   getBreakLengthSeconds,
+  getCurrentBreakSession,
   getTimeSinceLastBreak,
+  isCurrentBreakLong,
   postponeBreak,
   startBreakTracking,
   wasStartedFromTray,
@@ -88,6 +90,15 @@ ipcMain.handle(
     buildTray();
   },
 );
+
+ipcMain.handle(IpcChannel.BreakInfoGet, (): BreakInfo => {
+  log.info(IpcChannel.BreakInfoGet);
+  return {
+    isLongBreak: isCurrentBreakLong(),
+    sessionNumber: getCurrentBreakSession(),
+    longBreakInterval: getSettings().longBreakInterval,
+  };
+});
 
 ipcMain.handle(IpcChannel.BreakLengthGet, (): number => {
   log.info(IpcChannel.BreakLengthGet);
