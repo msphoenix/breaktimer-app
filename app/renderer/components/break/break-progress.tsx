@@ -9,6 +9,7 @@ interface BreakProgressProps {
   breakMessage: string;
   breakTitle: string;
   endBreakEnabled: boolean;
+  breakLabel?: string | null;
   onEndBreak: () => void;
   settings: Settings;
   textColor: string;
@@ -20,6 +21,7 @@ export function BreakProgress({
   breakMessage,
   breakTitle,
   endBreakEnabled,
+  breakLabel = null,
   onEndBreak,
   settings,
   textColor,
@@ -133,12 +135,26 @@ export function BreakProgress({
     >
       {/* Title and button row */}
       <div className="flex items-center justify-between">
-        <h1
-          className="text-3xl font-semibold tracking-tight"
-          style={{ color: textColor }}
-        >
-          {breakTitle}
-        </h1>
+        <div className="flex flex-col gap-2">
+          {breakLabel && (
+            <span
+              className="self-start rounded-full px-2.5 py-0.5 text-xs font-semibold uppercase tracking-wide"
+              style={{
+                color: textColor,
+                border: `1px solid ${textColor}`,
+                opacity: 0.8,
+              }}
+            >
+              {breakLabel}
+            </span>
+          )}
+          <h1
+            className="text-3xl font-semibold tracking-tight"
+            style={{ color: textColor }}
+          >
+            {breakTitle}
+          </h1>
+        </div>
         {endBreakEnabled && (
           <Button
             className="!bg-transparent hover:!bg-black/10 active:!bg-black/20 border-white/20"

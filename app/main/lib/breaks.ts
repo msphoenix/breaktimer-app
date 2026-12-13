@@ -11,6 +11,13 @@ import {
 } from "../../types/settings";
 import { sendIpc } from "./ipc";
 import { showNotification } from "./notifications";
+import {
+  endSession,
+  endSessionAfterNaturalBreak,
+  getSessionNumber,
+  isLongBreakDue,
+  resetSessions,
+} from "./sessions";
 import { getSettings } from "./store";
 import { buildTray } from "./tray";
 import { createBreakWindows } from "./windows";
@@ -34,6 +41,14 @@ let idleStart: Date | null = null;
 let lockStart: Date | null = null;
 let lastTick: Date | null = null;
 let startedFromTray = false;
+// Whether the break in progress (or about to start) is a long break. Decided
+// when the break starts, so a snoozed long break comes back as a long break.
+let currentBreakIsLong = false;
+// Work session the break in progress follows (null when long breaks are off)
+let currentBreakSession: number | null = null;
+// Start of the current time away (idle, locked or asleep), for counting
+// natural breaks towards long-break sessions.
+let awayStart: Date | null = null;
 
 let lastCompletedBreakTime: Date | null = new Date();
 let currentBreakStartTime: Date | null = null;
@@ -44,7 +59,22 @@ export function getBreakTime(): BreakTime {
 
 export function getBreakLengthSeconds(): number {
   const settings: Settings = getSettings();
-  return settings.breakLengthSeconds;
+  return currentBreakIsLong
+    ? settings.longBreakLengthSeconds
+    : settings.breakLengthSeconds;
+}
+
+export function isCurrentBreakLong(): boolean {
+  return currentBreakIsLong;
+}
+
+export function getCurrentBreakSession(): number | null {
+  return currentBreakSession;
+}
+
+function endCurrentBreakSession(context: string): void {
+  endSession(currentBreakIsLong ? "long" : "short", context);
+  currentBreakIsLong = false;
 }
 
 export function getTimeSinceLastBreak(): number | null {
@@ -77,21 +107,21 @@ function markBreakCompleted(context: string): void {
 export function completeBreakTracking(breakDurationMs: number): void {
   if (!currentBreakStartTime) return;
 
-  const settings = getSettings();
-  const requiredDurationMs = settings.breakLengthSeconds * 1000;
+  const requiredSeconds = getBreakLengthSeconds();
+  const requiredDurationMs = requiredSeconds * 1000;
   const halfRequiredDuration = requiredDurationMs / 2;
 
   if (breakDurationMs >= halfRequiredDuration) {
     markBreakCompleted(
       `Break completed [duration=${Math.round(
         breakDurationMs / 1000,
-      )}s] [required=${settings.breakLengthSeconds}s]`,
+      )}s] [required=${requiredSeconds}s]`,
     );
   } else {
     log.info(
       `Break too short [duration=${Math.round(
         breakDurationMs / 1000,
-      )}s] [required=${settings.breakLengthSeconds}s]`,
+      )}s] [required=${requiredSeconds}s]`,
     );
   }
 
@@ -179,6 +209,14 @@ export function endPopupBreak(): void {
   }
 
   log.info("Break ended");
+
+  // After a snooze or skip, the window closes with havingBreak already false:
+  // postponeBreak has handled the session then. Otherwise the break was taken,
+  // ended early, or closed by disabling breaks, which all end the session.
+  if (havingBreak) {
+    endCurrentBreakSession("break ended");
+  }
+
   const existingBreakTime = breakTime;
   const now = moment();
   havingBreak = false;
@@ -206,6 +244,7 @@ export function postponeBreak(action = "snoozed"): void {
   log.info(`Break ${action} [count=${postponedCount}]`);
 
   if (action === "skipped") {
+    endCurrentBreakSession("break skipped");
     log.info("Creating break with normal frequency");
     scheduleNextBreak();
   } else {
@@ -216,9 +255,15 @@ export function postponeBreak(action = "snoozed"): void {
 
 function doBreak(): void {
   havingBreak = true;
+  currentBreakIsLong = isLongBreakDue();
+  currentBreakSession = getSettings().longBreaksEnabled
+    ? getSessionNumber()
+    : null;
 
   const settings: Settings = getSettings();
-  log.info(`Break started [type=${settings.notificationType}]`);
+  log.info(
+    `Break started [type=${settings.notificationType}] [long=${currentBreakIsLong}]`,
+  );
 
   if (
     settings.notificationType === NotificationType.Notification ||
@@ -229,7 +274,10 @@ function doBreak(): void {
   }
 
   if (settings.notificationType === NotificationType.Notification) {
-    showNotification("Time for a break!", stripHtml(settings.breakMessage));
+    showNotification(
+      currentBreakIsLong ? "Time for a long break!" : "Time for a break!",
+      stripHtml(settings.breakMessage),
+    );
     if (settings.soundType !== SoundType.None) {
       sendIpc(
         IpcChannel.SoundStartPlay,
@@ -238,6 +286,7 @@ function doBreak(): void {
       );
     }
     markBreakCompleted("Break completed [type=notification]");
+    endCurrentBreakSession("notification break");
     havingBreak = false;
     scheduleNextBreak();
   }
@@ -351,6 +400,75 @@ export function wasStartedFromTray(): boolean {
   return startedFromTray;
 }
 
+// "Reset sessions" from the tray: back to session 1, and restart the work
+// timer if breaks are currently being scheduled.
+export function resetSessionsAndWorkTimer(): void {
+  resetSessions();
+
+  if (breakTime !== null && !havingBreak) {
+    resetTimeSinceLastBreak("Reset time since last break [reset-sessions]");
+    scheduleNextBreak();
+  } else {
+    buildTray();
+  }
+}
+
+// Counts natural breaks (idle, screen locked, computer asleep) towards
+// long-break sessions. Uses the same thresholds as the existing detection:
+// at least the idle reset time away, where idle only counts with Smart Breaks
+// on, and locking or sleeping always counts. Measured separately from the
+// break timer logic, which restarts its own idle tracking during long locks.
+function trackNaturalBreak(
+  settings: Settings,
+  now: moment.Moment,
+  secondsSinceLastTick: number,
+): void {
+  if (!settings.longBreaksEnabled) {
+    awayStart = null;
+    return;
+  }
+
+  const idleResetSeconds = getIdleResetSeconds();
+  const breaksActive =
+    settings.breaksEnabled &&
+    !havingBreak &&
+    checkInWorkingHoursAt(now, settings);
+
+  // The computer was asleep: time away started at the last tick
+  if (
+    !awayStart &&
+    lastTick &&
+    breaksActive &&
+    secondsSinceLastTick > idleResetSeconds
+  ) {
+    awayStart = lastTick;
+  }
+
+  const state = powerMonitor.getSystemIdleState(idleResetSeconds) as IdleState;
+  const away =
+    state === IdleState.Locked ||
+    (state === IdleState.Idle && settings.idleResetEnabled);
+
+  if (away) {
+    if (!awayStart && breaksActive) {
+      // "idle" is only reported after idleResetSeconds of inactivity
+      awayStart =
+        state === IdleState.Idle
+          ? new Date(Date.now() - idleResetSeconds * 1000)
+          : new Date();
+    }
+    return;
+  }
+
+  if (awayStart) {
+    const awaySeconds = (Date.now() - +awayStart) / 1000;
+    awayStart = null;
+    if (awaySeconds >= idleResetSeconds) {
+      endSessionAfterNaturalBreak(awaySeconds);
+    }
+  }
+}
+
 function tick(): void {
   try {
     const settings = getSettings();
@@ -372,6 +490,7 @@ function tick(): void {
     const secondsSinceLastTick = lastTick
       ? Math.abs(+new Date() - +lastTick) / 1000
       : 0;
+    trackNaturalBreak(settings, now, secondsSinceLastTick);
     const breakSeconds = getBreakSeconds();
     const lockSeconds = lockStart && Math.abs(+new Date() - +lockStart) / 1000;
 

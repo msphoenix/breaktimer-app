@@ -2,6 +2,7 @@ import Store from "electron-store";
 import { defaultSettings, Settings } from "../../types/settings";
 import { setAutoLauch } from "./auto-launch";
 import { initBreaks, resetTimeSinceLastBreak } from "./breaks";
+import type { SessionState } from "./sessions";
 
 interface Migration {
   version: number;
@@ -107,6 +108,7 @@ const store = new Store({
     appInitialized: false,
     settingsVersion: 0,
     disableEndTime: null,
+    sessionState: { count: 1, date: "" },
   },
 });
 
@@ -194,4 +196,14 @@ export function setDisableEndTime(endTime: number | null): void {
 
 export function getDisableEndTime(): number | null {
   return store.get("disableEndTime");
+}
+
+// Long-break work sessions. Kept outside Settings so saving the settings
+// window can't overwrite the running count.
+export function getSessionState(): SessionState {
+  return store.get("sessionState") as SessionState;
+}
+
+export function setSessionState(state: SessionState): void {
+  store.set("sessionState", state);
 }

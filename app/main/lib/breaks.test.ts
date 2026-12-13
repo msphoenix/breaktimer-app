@@ -13,13 +13,20 @@ const harness = vi.hoisted(() => ({
   getSystemIdleState: vi.fn<PowerMonitor["getSystemIdleState"]>(() => "active"),
   powerMonitor: {} as Pick<PowerMonitor, "getSystemIdleState">,
   settings: {} as Settings,
+  sessionState: { count: 1, date: "" },
 }));
 
 vi.mock("electron", () => ({}));
 vi.mock("electron-log", () => ({ default: { info: vi.fn() } }));
 vi.mock("./ipc", () => ({ sendIpc: vi.fn() }));
 vi.mock("./notifications", () => ({ showNotification: vi.fn() }));
-vi.mock("./store", () => ({ getSettings: () => harness.settings }));
+vi.mock("./store", () => ({
+  getSettings: () => harness.settings,
+  getSessionState: () => harness.sessionState,
+  setSessionState: (state: { count: number; date: string }) => {
+    harness.sessionState = state;
+  },
+}));
 vi.mock("./tray", () => ({ buildTray: harness.buildTray }));
 vi.mock("./windows", () => ({
   createBreakWindows: harness.createBreakWindows,
@@ -93,5 +100,153 @@ describe("system suspension", () => {
     vi.advanceTimersByTime(1000);
 
     expect(breaks.getTimeSinceLastCompletedBreak()).toBe(0);
+  });
+});
+
+describe("long breaks", () => {
+  const today = "2026-08-24";
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-24T09:00:00"));
+    vi.resetModules();
+    vi.clearAllMocks();
+    harness.getSystemIdleState.mockReturnValue("active");
+    harness.powerMonitor = {
+      getSystemIdleState: harness.getSystemIdleState,
+    };
+    harness.sessionState = { count: 1, date: today };
+    harness.settings = {
+      ...defaultSettings,
+      notificationType: NotificationType.Popup,
+      breakFrequencySeconds: 60,
+      breakLengthSeconds: 20,
+      idleResetEnabled: true,
+      idleResetLengthSeconds: 5,
+      workingHoursEnabled: false,
+      longBreaksEnabled: true,
+      longBreakInterval: 4,
+      longBreakLengthSeconds: 15 * 60,
+    };
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function startBreak() {
+    const breaks = await import("./breaks.js");
+    breaks.initBreaks(harness.powerMonitor);
+    vi.advanceTimersByTime(62 * 1000);
+    expect(breaks.isHavingBreak()).toBe(true);
+    return breaks;
+  }
+
+  it("advances the session when a break is taken", async () => {
+    const breaks = await startBreak();
+    expect(breaks.isCurrentBreakLong()).toBe(false);
+    expect(breaks.getCurrentBreakSession()).toBe(1);
+    expect(breaks.getBreakLengthSeconds()).toBe(20);
+
+    breaks.endPopupBreak();
+
+    expect(harness.sessionState).toEqual({ count: 2, date: today });
+  });
+
+  it("advances the session once when a break is skipped", async () => {
+    const breaks = await startBreak();
+
+    breaks.postponeBreak("skipped");
+    // The break window then closes
+    breaks.endPopupBreak();
+
+    expect(harness.sessionState).toEqual({ count: 2, date: today });
+  });
+
+  it("keeps the session when a break is snoozed", async () => {
+    const breaks = await startBreak();
+
+    breaks.postponeBreak("snoozed");
+    breaks.endPopupBreak();
+
+    expect(harness.sessionState).toEqual({ count: 1, date: today });
+  });
+
+  it("takes a long break after the last session and starts over", async () => {
+    harness.sessionState = { count: 4, date: today };
+    const breaks = await startBreak();
+
+    expect(breaks.isCurrentBreakLong()).toBe(true);
+    expect(breaks.getCurrentBreakSession()).toBe(4);
+    expect(breaks.getBreakLengthSeconds()).toBe(15 * 60);
+
+    breaks.endPopupBreak();
+
+    expect(harness.sessionState).toEqual({ count: 1, date: today });
+    expect(breaks.isCurrentBreakLong()).toBe(false);
+  });
+
+  it("starts over after a skipped long break", async () => {
+    harness.sessionState = { count: 4, date: today };
+    const breaks = await startBreak();
+
+    breaks.postponeBreak("skipped");
+    breaks.endPopupBreak();
+
+    expect(harness.sessionState).toEqual({ count: 1, date: today });
+  });
+
+  it("counts a short natural break as a short break", async () => {
+    harness.sessionState = { count: 2, date: today };
+    const breaks = await import("./breaks.js");
+    breaks.initBreaks(harness.powerMonitor);
+    vi.advanceTimersByTime(1000);
+
+    harness.getSystemIdleState.mockReturnValue("idle");
+    vi.advanceTimersByTime(2 * 60 * 1000);
+    harness.getSystemIdleState.mockReturnValue("active");
+    vi.advanceTimersByTime(1000);
+
+    expect(harness.sessionState).toEqual({ count: 3, date: today });
+  });
+
+  it("counts a natural break of at least the long break length as the long break", async () => {
+    harness.sessionState = { count: 2, date: today };
+    const breaks = await import("./breaks.js");
+    breaks.initBreaks(harness.powerMonitor);
+    vi.advanceTimersByTime(1000);
+
+    harness.getSystemIdleState.mockReturnValue("locked");
+    vi.advanceTimersByTime(16 * 60 * 1000);
+    harness.getSystemIdleState.mockReturnValue("active");
+    vi.advanceTimersByTime(1000);
+
+    expect(harness.sessionState).toEqual({ count: 1, date: today });
+  });
+
+  it("counts time asleep as a natural break", async () => {
+    harness.sessionState = { count: 2, date: today };
+    const breaks = await import("./breaks.js");
+    breaks.initBreaks(harness.powerMonitor);
+    vi.advanceTimersByTime(1000);
+
+    vi.setSystemTime(new Date("2026-08-24T09:20:00"));
+    vi.advanceTimersByTime(1000);
+
+    expect(harness.sessionState).toEqual({ count: 1, date: today });
+  });
+
+  it("does not count sessions or change break length when off", async () => {
+    harness.settings = { ...harness.settings, longBreaksEnabled: false };
+    harness.sessionState = { count: 4, date: today };
+    const breaks = await startBreak();
+
+    expect(breaks.isCurrentBreakLong()).toBe(false);
+    expect(breaks.getCurrentBreakSession()).toBeNull();
+    expect(breaks.getBreakLengthSeconds()).toBe(20);
+
+    breaks.endPopupBreak();
+
+    expect(harness.sessionState).toEqual({ count: 4, date: today });
   });
 });
